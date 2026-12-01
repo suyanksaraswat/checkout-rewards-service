@@ -1,0 +1,1003 @@
+openapi: 3.0.3
+info:
+  title: Checkout & Rewards API
+  version: 1.0.0
+  description: |-
+    Carts, idempotent checkout, orders, milestone coupons and admin reporting.
+
+    **Money** is always an integer number of minor units (cents), never a float.
+
+    **Errors** always have the shape `{"error": {"code", "message", "details"}}`; clients should branch on `code`, not on `message`.
+
+    **Admin** operations live under `/api/admin/`. Authentication is out of scope; in production that prefix would sit behind staff auth.
+paths:
+  /api/admin/coupons:
+    get:
+      operationId: admin_coupons_list
+      summary: List coupons
+      tags:
+      - Admin
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CouponOut'
+          description: ''
+    post:
+      operationId: admin_coupons_create
+      description: Every n-th placed order (n = `COUPON_EVERY_N_ORDERS`) makes one
+        x% coupon available (x = `COUPON_PERCENT_OFF`). Each call rewards the oldest
+        unrewarded milestone; if none is eligible it returns `409 NO_ELIGIBLE_MILESTONE`
+        with the current counts. Concurrent calls can never produce two coupons for
+        the same milestone.
+      summary: Generate the coupon for the next unrewarded milestone
+      tags:
+      - Admin
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CouponOut'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                NOELIGIBLEMILESTONE:
+                  value:
+                    error:
+                      code: NO_ELIGIBLE_MILESTONE
+                      message: …
+                      details:
+                        orders_placed: 3
+                        next_milestone: 5
+                        unrewarded_milestones: 0
+                  summary: NO_ELIGIBLE_MILESTONE
+          description: NO_ELIGIBLE_MILESTONE
+  /api/admin/products/{product_id}:
+    patch:
+      operationId: admin_products_partial_update
+      description: Changes affect open carts immediately (they show current prices)
+        but never placed orders.
+      summary: Update a product's price, stock, name or availability
+      parameters:
+      - in: path
+        name: product_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedProductUpdateInRequest'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductOut'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                PRODUCTNOTFOUND:
+                  value:
+                    error:
+                      code: PRODUCT_NOT_FOUND
+                      message: …
+                      details: {}
+                  summary: PRODUCT_NOT_FOUND
+          description: PRODUCT_NOT_FOUND
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                VALIDATIONERROR:
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: Request body is invalid.
+                      details:
+                        fields:
+                          quantity:
+                          - A valid integer is required.
+                  summary: VALIDATION_ERROR
+          description: VALIDATION_ERROR
+  /api/admin/report:
+    get:
+      operationId: admin_report_retrieve
+      description: Computed from a single consistent snapshot; safe to call repeatedly.
+      summary: Sales and coupon summary (read-only)
+      tags:
+      - Admin
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportOut'
+          description: ''
+  /api/carts:
+    post:
+      operationId: carts_create
+      summary: Create an empty cart
+      tags:
+      - Carts
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartOut'
+          description: ''
+  /api/carts/{cart_id}:
+    get:
+      operationId: carts_retrieve
+      description: Prices are always the product's *current* price. `issue` flags
+        lines that would block checkout right now (stock dropped, product withdrawn).
+      summary: View a cart with current prices and totals
+      parameters:
+      - in: path
+        name: cart_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Carts
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartOut'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                CARTNOTFOUND:
+                  value:
+                    error:
+                      code: CART_NOT_FOUND
+                      message: …
+                      details: {}
+                  summary: CART_NOT_FOUND
+          description: CART_NOT_FOUND
+  /api/carts/{cart_id}/checkout:
+    post:
+      operationId: carts_checkout_create
+      description: |-
+        Validates the cart, reserves stock, applies an optional coupon, takes (fake) payment and places the order in a single transaction. Any failure leaves stock, coupon and cart untouched.
+
+        **Retries:** the cart is the idempotency key. Repeating the request for a cart that is already checked out with the same `coupon_code` returns the original order with **200** and header `Idempotent-Replay: true`. Any other request against a checked-out cart is `409 CART_ALREADY_CHECKED_OUT` and includes the existing `order_id`.
+      summary: Check out a cart (idempotent, retry-safe)
+      parameters:
+      - in: path
+        name: cart_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Checkout
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutInRequest'
+            examples:
+              NoCoupon:
+                value: {}
+                summary: No coupon
+              WithCouponAndPriceGuard:
+                value:
+                  coupon_code: SAVE10-ABCD2345
+                  expected_subtotal_cents: 4997
+                summary: With coupon and price guard
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderOut'
+          description: Order placed.
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderOut'
+          description: Retry of a checkout that already succeeded.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                CARTNOTFOUND:
+                  value:
+                    error:
+                      code: CART_NOT_FOUND
+                      message: …
+                      details: {}
+                  summary: CART_NOT_FOUND
+          description: CART_NOT_FOUND
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                CARTALREADYCHECKEDOUT:
+                  value:
+                    error:
+                      code: CART_ALREADY_CHECKED_OUT
+                      message: …
+                      details:
+                        cart_id: …
+                        order_id: …
+                  summary: CART_ALREADY_CHECKED_OUT
+                INSUFFICIENTSTOCK:
+                  value:
+                    error:
+                      code: INSUFFICIENT_STOCK
+                      message: …
+                      details:
+                        items:
+                        - product_id: lamp-limited
+                          requested: 3
+                          available: 2
+                  summary: INSUFFICIENT_STOCK
+                PRICECHANGED:
+                  value:
+                    error:
+                      code: PRICE_CHANGED
+                      message: …
+                      details:
+                        expected_subtotal_cents: 2500
+                        current_subtotal_cents: 2700
+                  summary: PRICE_CHANGED
+                COUPONALREADYREDEEMED:
+                  value:
+                    error:
+                      code: COUPON_ALREADY_REDEEMED
+                      message: …
+                      details:
+                        coupon_code: SAVE10-ABCD2345
+                  summary: COUPON_ALREADY_REDEEMED
+          description: CART_ALREADY_CHECKED_OUT, INSUFFICIENT_STOCK, PRICE_CHANGED,
+            COUPON_ALREADY_REDEEMED
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                CARTEMPTY:
+                  value:
+                    error:
+                      code: CART_EMPTY
+                      message: …
+                      details: {}
+                  summary: CART_EMPTY
+                PRODUCTUNAVAILABLE:
+                  value:
+                    error:
+                      code: PRODUCT_UNAVAILABLE
+                      message: …
+                      details: {}
+                  summary: PRODUCT_UNAVAILABLE
+                COUPONINVALID:
+                  value:
+                    error:
+                      code: COUPON_INVALID
+                      message: …
+                      details:
+                        coupon_code: SAVE10-XXXX
+                  summary: COUPON_INVALID
+          description: CART_EMPTY, PRODUCT_UNAVAILABLE, COUPON_INVALID
+        '402':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                PAYMENTDECLINED:
+                  value:
+                    error:
+                      code: PAYMENT_DECLINED
+                      message: …
+                      details: {}
+                  summary: PAYMENT_DECLINED
+          description: PAYMENT_DECLINED
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                VALIDATIONERROR:
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: Request body is invalid.
+                      details:
+                        fields:
+                          quantity:
+                          - A valid integer is required.
+                  summary: VALIDATION_ERROR
+          description: VALIDATION_ERROR
+  /api/carts/{cart_id}/items/{product_id}:
+    put:
+      operationId: carts_items_update
+      description: Sets the line to exactly `quantity` (it does not increment), so
+        retrying the request is harmless. Returns 201 when the line was created, 200
+        when an existing line was updated. Stock is checked here as early feedback
+        but is **not reserved**; checkout re-checks under lock. To remove a line use
+        DELETE.
+      summary: Add an item or set its quantity
+      parameters:
+      - in: path
+        name: cart_id
+        schema:
+          type: string
+        required: true
+      - in: path
+        name: product_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Carts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetQuantityInRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartOut'
+          description: ''
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartOut'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                CARTNOTFOUND:
+                  value:
+                    error:
+                      code: CART_NOT_FOUND
+                      message: …
+                      details: {}
+                  summary: CART_NOT_FOUND
+                PRODUCTNOTFOUND:
+                  value:
+                    error:
+                      code: PRODUCT_NOT_FOUND
+                      message: …
+                      details: {}
+                  summary: PRODUCT_NOT_FOUND
+          description: CART_NOT_FOUND, PRODUCT_NOT_FOUND
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                CARTNOTOPEN:
+                  value:
+                    error:
+                      code: CART_NOT_OPEN
+                      message: …
+                      details:
+                        cart_id: …
+                        order_id: …
+                  summary: CART_NOT_OPEN
+                INSUFFICIENTSTOCK:
+                  value:
+                    error:
+                      code: INSUFFICIENT_STOCK
+                      message: …
+                      details:
+                        items:
+                        - product_id: lamp-limited
+                          requested: 3
+                          available: 2
+                  summary: INSUFFICIENT_STOCK
+          description: CART_NOT_OPEN, INSUFFICIENT_STOCK
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                PRODUCTUNAVAILABLE:
+                  value:
+                    error:
+                      code: PRODUCT_UNAVAILABLE
+                      message: …
+                      details: {}
+                  summary: PRODUCT_UNAVAILABLE
+          description: PRODUCT_UNAVAILABLE
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                VALIDATIONERROR:
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: Request body is invalid.
+                      details:
+                        fields:
+                          quantity:
+                          - A valid integer is required.
+                  summary: VALIDATION_ERROR
+          description: VALIDATION_ERROR
+    delete:
+      operationId: carts_items_destroy
+      summary: Remove an item
+      parameters:
+      - in: path
+        name: cart_id
+        schema:
+          type: string
+        required: true
+      - in: path
+        name: product_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Carts
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartOut'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                CARTNOTFOUND:
+                  value:
+                    error:
+                      code: CART_NOT_FOUND
+                      message: …
+                      details: {}
+                  summary: CART_NOT_FOUND
+                ITEMNOTINCART:
+                  value:
+                    error:
+                      code: ITEM_NOT_IN_CART
+                      message: …
+                      details: {}
+                  summary: ITEM_NOT_IN_CART
+          description: CART_NOT_FOUND, ITEM_NOT_IN_CART
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                CARTNOTOPEN:
+                  value:
+                    error:
+                      code: CART_NOT_OPEN
+                      message: …
+                      details:
+                        cart_id: …
+                        order_id: …
+                  summary: CART_NOT_OPEN
+          description: CART_NOT_OPEN
+  /api/orders/{order_id}:
+    get:
+      operationId: orders_retrieve
+      description: Lines carry the product name and unit price as charged, independent
+        of later catalogue changes.
+      summary: Get an order
+      parameters:
+      - in: path
+        name: order_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Orders
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderOut'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                ORDERNOTFOUND:
+                  value:
+                    error:
+                      code: ORDER_NOT_FOUND
+                      message: …
+                      details: {}
+                  summary: ORDER_NOT_FOUND
+          description: ORDER_NOT_FOUND
+  /api/products:
+    get:
+      operationId: products_list
+      summary: List products
+      tags:
+      - Products
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProductOut'
+          description: ''
+  /api/products/{product_id}:
+    get:
+      operationId: products_retrieve
+      summary: Get a product
+      parameters:
+      - in: path
+        name: product_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Products
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductOut'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                PRODUCTNOTFOUND:
+                  value:
+                    error:
+                      code: PRODUCT_NOT_FOUND
+                      message: …
+                      details: {}
+                  summary: PRODUCT_NOT_FOUND
+          description: PRODUCT_NOT_FOUND
+components:
+  schemas:
+    CartLineOut:
+      type: object
+      properties:
+        product_id:
+          type: string
+        name:
+          type: string
+        unit_price_cents:
+          type: integer
+          description: Current price; charged at checkout.
+        quantity:
+          type: integer
+        line_total_cents:
+          type: integer
+        available_stock:
+          type: integer
+        issue:
+          nullable: true
+          description: |-
+            Set when this line would currently block checkout.
+
+            * `INSUFFICIENT_STOCK` - INSUFFICIENT_STOCK
+            * `PRODUCT_UNAVAILABLE` - PRODUCT_UNAVAILABLE
+          oneOf:
+          - $ref: '#/components/schemas/IssueEnum'
+          - $ref: '#/components/schemas/NullEnum'
+      required:
+      - available_stock
+      - issue
+      - line_total_cents
+      - name
+      - product_id
+      - quantity
+      - unit_price_cents
+    CartOut:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/CartOutStatusEnum'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CartLineOut'
+        item_count:
+          type: integer
+        subtotal_cents:
+          type: integer
+        checkout_ready:
+          type: boolean
+        order_id:
+          type: string
+          format: uuid
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - checkout_ready
+      - created_at
+      - id
+      - item_count
+      - items
+      - order_id
+      - status
+      - subtotal_cents
+      - updated_at
+    CartOutStatusEnum:
+      enum:
+      - open
+      - checked_out
+      type: string
+      description: |-
+        * `open` - open
+        * `checked_out` - checked_out
+    CheckoutInRequest:
+      type: object
+      properties:
+        coupon_code:
+          type: string
+          nullable: true
+          description: Optional coupon to redeem. Case-insensitive.
+          maxLength: 32
+        expected_subtotal_cents:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: 'Optional guard: the subtotal the client showed the customer
+            (from GET /carts/{id}). If current prices produce a different subtotal,
+            checkout fails with PRICE_CHANGED instead of charging an amount the customer
+            did not see.'
+    CouponCountsOut:
+      type: object
+      properties:
+        generated:
+          type: integer
+        available:
+          type: integer
+        redeemed:
+          type: integer
+      required:
+      - available
+      - generated
+      - redeemed
+    CouponOut:
+      type: object
+      properties:
+        code:
+          type: string
+          maxLength: 32
+        percent_off:
+          type: integer
+          maximum: 32767
+          minimum: 0
+        milestone:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+        status:
+          $ref: '#/components/schemas/CouponOutStatusEnum'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        redeemed_at:
+          type: string
+          format: date-time
+          nullable: true
+        redeemed_by_order_id:
+          type: string
+          nullable: true
+          readOnly: true
+      required:
+      - code
+      - created_at
+      - milestone
+      - percent_off
+      - redeemed_by_order_id
+    CouponOutStatusEnum:
+      enum:
+      - available
+      - redeemed
+      type: string
+      description: |-
+        * `available` - Available
+        * `redeemed` - Redeemed
+    ErrorBody:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable code. Branch on this.
+        message:
+          type: string
+          description: Human-readable; may change.
+        details:
+          type: object
+          additionalProperties: {}
+          description: Code-specific context, e.g. shortages or the existing order
+            id.
+      required:
+      - code
+      - details
+      - message
+    ErrorOut:
+      type: object
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+      required:
+      - error
+    IssueEnum:
+      enum:
+      - INSUFFICIENT_STOCK
+      - PRODUCT_UNAVAILABLE
+      type: string
+      description: |-
+        * `INSUFFICIENT_STOCK` - INSUFFICIENT_STOCK
+        * `PRODUCT_UNAVAILABLE` - PRODUCT_UNAVAILABLE
+    MilestoneOut:
+      type: object
+      properties:
+        every_n_orders:
+          type: integer
+        percent_off:
+          type: integer
+        orders_placed:
+          type: integer
+        last_rewarded_milestone:
+          type: integer
+        next_milestone:
+          type: integer
+        unrewarded_milestones:
+          type: integer
+      required:
+      - every_n_orders
+      - last_rewarded_milestone
+      - next_milestone
+      - orders_placed
+      - percent_off
+      - unrewarded_milestones
+    NullEnum:
+      enum:
+      - null
+    OrderLineOut:
+      type: object
+      properties:
+        product_id:
+          type: string
+          readOnly: true
+        product_name:
+          type: string
+          maxLength: 200
+        unit_price_cents:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        quantity:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+        line_total_cents:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+      required:
+      - line_total_cents
+      - product_id
+      - product_name
+      - quantity
+      - unit_price_cents
+    OrderOut:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        cart_id:
+          type: string
+          format: uuid
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderLineOut'
+        subtotal_cents:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        coupon_code:
+          type: string
+          nullable: true
+        discount_percent:
+          type: integer
+          maximum: 32767
+          minimum: 0
+        discount_cents:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        total_cents:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        payment_reference:
+          type: string
+          maxLength: 64
+        placed_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - cart_id
+      - coupon_code
+      - discount_cents
+      - id
+      - lines
+      - placed_at
+      - subtotal_cents
+      - total_cents
+    PatchedProductUpdateInRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        unit_price_cents:
+          type: integer
+          minimum: 0
+        stock:
+          type: integer
+          minimum: 0
+        is_active:
+          type: boolean
+    ProductOut:
+      type: object
+      properties:
+        id:
+          type: string
+          maxLength: 40
+        name:
+          type: string
+          maxLength: 200
+        unit_price_cents:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        stock:
+          type: integer
+          maximum: 2147483647
+          minimum: -2147483648
+        is_active:
+          type: boolean
+      required:
+      - id
+      - name
+      - stock
+      - unit_price_cents
+    ProductSalesOut:
+      type: object
+      properties:
+        product_id:
+          type: string
+        name:
+          type: string
+        quantity_sold:
+          type: integer
+        gross_revenue_cents:
+          type: integer
+      required:
+      - gross_revenue_cents
+      - name
+      - product_id
+      - quantity_sold
+    ReportOut:
+      type: object
+      properties:
+        orders_placed:
+          type: integer
+        gross_revenue_cents:
+          type: integer
+          description: Sum of order subtotals, before discounts.
+        discounts_cents:
+          type: integer
+        net_revenue_cents:
+          type: integer
+          description: gross_revenue_cents - discounts_cents.
+        products:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductSalesOut'
+        coupons:
+          $ref: '#/components/schemas/CouponCountsOut'
+        milestones:
+          $ref: '#/components/schemas/MilestoneOut'
+      required:
+      - coupons
+      - discounts_cents
+      - gross_revenue_cents
+      - milestones
+      - net_revenue_cents
+      - orders_placed
+      - products
+    SetQuantityInRequest:
+      type: object
+      properties:
+        quantity:
+          type: integer
+          maximum: 100
+          minimum: 1
+      required:
+      - quantity
+tags:
+- name: Products
+  description: Catalogue (read-only for customers).
+- name: Carts
+  description: Create a cart and set item quantities.
+- name: Checkout
+  description: Turn a cart into an order. Safe to retry.
+- name: Orders
+  description: Placed orders with price snapshots.
+- name: Admin
+  description: Administrative operations (would require staff auth).
