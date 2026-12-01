@@ -57,9 +57,12 @@ def test_retrying_the_same_checkout_concurrently_creates_one_order(product, cart
 
 
 def test_one_coupon_cannot_be_redeemed_by_two_concurrent_checkouts(product, coupon, cart_with):
-    product("mug", price=1000, stock=100)
+    # Distinct products per cart, so product row locks cannot serialize these checkouts and hide a missing
+    # coupon lock: the coupon is the only contended row.
+    for i in range(6):
+        product(f"item{i}", price=1000, stock=100)
     coupon("SAVE10-RACE")
-    carts = [cart_with({"mug": 1}) for _ in range(6)]
+    carts = [cart_with({f"item{i}": 1}) for i in range(6)]
 
     results = race(checkout_over_http, [(c, {"coupon_code": "SAVE10-RACE"}) for c in carts])
 
