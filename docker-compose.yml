@@ -1,3 +1,44 @@
+# Full stack:
+#   lb       nginx on :8000, round-robins across API replicas (Docker DNS, re-resolved every 5s)
+#   api      stateless Django/gunicorn web replicas: scale freely, no host port
+#   worker   Celery workers relaying the outbox to RabbitMQ: scale freely
+#   consumer event consumers (rewards, notifications), one queue per consumer: scale freely
+#   beat     Celery beat (scheduled jobs): exactly one
+#   migrate  one-shot: migrations + seed, finishes before anything else starts
+#   db       Postgres, the source of truth for every invariant (host port 5433)
+#   redis    cache and shared rate limits
+#   rabbitmq message broker: Celery tasks and the order event exchange (UI on :15672, guest/guest)
+#
+# Scale out:  docker compose up -d --scale api=3 --scale worker=3 --scale consumer=3
+# Correctness does not depend on the replica count: every invariant is enforced by Postgres row locks and
+# constraints, workers share the outbox through SELECT ... FOR UPDATE SKIP LOCKED, and every task is idempotent.
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://shop:shop@db:5432/shop
+  REDIS_URL: redis://redis:6379/0
+  RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672//
+  COUPON_EVERY_N_ORDERS: ${COUPON_EVERY_N_ORDERS:-5}
+  COUPON_PERCENT_OFF: ${COUPON_PERCENT_OFF:-10}
+  PAYMENT_PENDING_TIMEOUT_SECONDS: ${PAYMENT_PENDING_TIMEOUT_SECONDS:-30}
+  RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-10}
+  OUTBOX_RELAY_INTERVAL_SECONDS: ${OUTBOX_RELAY_INTERVAL_SECONDS:-10}
+  CHECKOUT_RATE_LIMIT: ${CHECKOUT_RATE_LIMIT:-120/min}
+
+x-app: &app
+  build: .
+  image: checkout-rewards:local
+  environment: *app-env
+
+x-after-migrate: &after-migrate
+  db:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  rabbitmq:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
 services:
   db:
     image: postgres:16-alpine
@@ -13,14 +54,79 @@ services:
       timeout: 3s
       retries: 20
 
-  api:
-    build: .
-    environment:
-      DATABASE_URL: postgres://shop:shop@db:5432/shop
-      COUPON_EVERY_N_ORDERS: ${COUPON_EVERY_N_ORDERS:-5}
-      COUPON_PERCENT_OFF: ${COUPON_PERCENT_OFF:-10}
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
     ports:
-      - "8000:8000"
+      - "15672:15672"  # management UI, guest/guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  # Runs once per `up`, before any app process, so scaled api replicas never race migrations or seeding.
+  migrate:
+    <<: *app
+    command: sh -c "python manage.py migrate --noinput && python manage.py seed"
+    restart: "no"
     depends_on:
       db:
         condition: service_healthy
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
+    # No host port: replicas sit behind `lb`, so any number of them can run.
+    expose:
+      - "8000"
+    depends_on: *after-migrate
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health', timeout=3).status == 200 else 1)"
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  lb:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8000:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: celery -A config worker -l info --concurrency 4
+    depends_on: *after-migrate
+
+  # Consumes order events from RabbitMQ (all consumer queues; `--consumer rewards` limits it to one).
+  # Replicas of the same consumer share its queue, so scaling splits the work instead of duplicating it.
+  consumer:
+    <<: *app
+    command: python manage.py consume_events
+    depends_on: *after-migrate
+
+  beat:
+    <<: *app
+    command: celery -A config beat -l info --schedule /tmp/celerybeat-schedule
+    # Exactly one beat: every extra replica would fire each schedule again. Scale workers, never beat.
+    deploy:
+      replicas: 1
+    depends_on: *after-migrate
