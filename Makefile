@@ -1,4 +1,4 @@
-.PHONY: up down logs scale wait db migrate seed run test e2e lint format hooks check openapi
+.PHONY: up down logs scale wait db migrate seed run test e2e load load-compare load-flash lint format hooks check openapi
 
 E2E_ENV = CHECKOUT_RATE_LIMIT=off PAYMENT_PENDING_TIMEOUT_SECONDS=5 RECONCILE_INTERVAL_SECONDS=2 OUTBOX_RELAY_INTERVAL_SECONDS=2
 E2E_API_REPLICAS = 3
@@ -39,6 +39,20 @@ e2e:           ## end-to-end tests over HTTP against a scaled stack (3 api, 2 wo
 	$(E2E_ENV) docker compose up --build -d --scale api=$(E2E_API_REPLICAS) --scale worker=2 --scale consumer=2
 	@$(MAKE) --no-print-directory wait
 	E2E_EXPECT_REPLICAS=$(E2E_API_REPLICAS) uv run pytest -c e2e/pytest.ini e2e
+
+load:          ## mixed Locust load against the running stack, then verify invariants (USERS, RATE, DURATION)
+	./load/run.sh $${USERS:-100} $${RATE:-20} $${DURATION:-45s} $${LABEL:-mixed}
+
+load-compare:  ## same load at 1 and at 3 api/worker/consumer replicas
+	$(E2E_ENV) docker compose up -d --build --scale api=1 --scale worker=1 --scale consumer=1
+	@$(MAKE) --no-print-directory wait
+	./load/run.sh 100 20 45s api1
+	$(E2E_ENV) docker compose up -d --scale api=3 --scale worker=3 --scale consumer=3
+	@$(MAKE) --no-print-directory wait
+	./load/run.sh 100 20 45s api3
+
+load-flash:    ## 200 users race for 50 limited lamps
+	FLASH_SALE=1 LAMP=50 ./load/run.sh 200 100 20s flash
 
 lint:          ## lint + format check (what CI runs)
 	uv run ruff check .

@@ -1,0 +1,80 @@
+{
+  "stock": {
+    "headphones": 100000,
+    "lamp-limited": 50,
+    "mug": 100000,
+    "notebook": 100000,
+    "sticker": 100000,
+    "tshirt": 100000
+  },
+  "report": {
+    "orders_placed": 5682,
+    "orders_pending_payment": 0,
+    "gross_revenue_cents": 43135688,
+    "discounts_cents": 1400,
+    "net_revenue_cents": 43134288,
+    "products": [
+      {
+        "product_id": "headphones",
+        "name": "Wireless Headphones",
+        "quantity_sold": 3382,
+        "gross_revenue_cents": 27052618
+      },
+      {
+        "product_id": "lamp-limited",
+        "name": "Limited Edition Desk Lamp",
+        "quantity_sold": 71,
+        "gross_revenue_cents": 1064929
+      },
+      {
+        "product_id": "mug",
+        "name": "Ceramic Mug",
+        "quantity_sold": 3360,
+        "gross_revenue_cents": 4200000
+      },
+      {
+        "product_id": "notebook",
+        "name": "Dotted Notebook",
+        "quantity_sold": 3377,
+        "gross_revenue_cents": 3035923
+      },
+      {
+        "product_id": "sticker",
+        "name": "Sticker Pack",
+        "quantity_sold": 3332,
+        "gross_revenue_cents": 1109556
+      },
+      {
+        "product_id": "tshirt",
+        "name": "Classic T-Shirt",
+        "quantity_sold": 3338,
+        "gross_revenue_cents": 6672662
+      }
+    ],
+    "coupons": {
+      "generated": 59,
+      "available": 52,
+      "reserved": 0,
+      "redeemed": 7
+    },
+    "milestones": {
+      "every_n_orders": 5,
+      "percent_off": 10,
+      "orders_placed": 5682,
+      "last_rewarded_milestone": 295,
+      "next_milestone": 300,
+      "unrewarded_milestones": 1077
+    }
+  },
+  "events": {
+    "outbox": {
+      "unpublished": 0,
+      "published": 5682,
+      "failing": 0
+    },
+    "processed": {
+      "rewards": 5647,
+      "notifications": 5647
+    }
+  }
+}

@@ -1,0 +1,73 @@
+== prepare (api3)
+Prepared: stock {'headphones': 100000, 'lamp-limited': 50, 'mug': 100000, 'notebook': 100000, 'sticker': 100000, 'tshirt': 100000}; orders_placed=1524 pending=0 -> /Users/suyanksaraswat/uniblox-assignment/load/results/api3.start.json
+== load: 100 users, spawn 20/s, 45s against http://localhost:8000
+[2026-12-02 12:48:09,881] Suyanks-MacBook-Pro/INFO/locust.main: Starting Locust 2.47.0
+[2026-12-02 12:48:09,886] Suyanks-MacBook-Pro/INFO/locust.main: Run time limit set to 45 seconds
+[2026-12-02 12:48:09,887] Suyanks-MacBook-Pro/INFO/locust.runners: Ramping to 100 users at a rate of 20.00 per second
+[2026-12-02 12:48:13,897] Suyanks-MacBook-Pro/INFO/locust.runners: All users spawned: {"Admin": 5, "Shopper": 95} (100 total users)
+[2026-12-02 12:48:54,653] Suyanks-MacBook-Pro/INFO/locust.main: --run-time limit reached, shutting down
+[2026-12-02 12:49:02,877] Suyanks-MacBook-Pro/INFO/locust.main: Shutting down (exit code 0)
+Type     Name                                                                          # reqs      # fails |    Avg     Min     Max    Med |   req/s  failures/s
+--------|----------------------------------------------------------------------------|-------|-------------|-------|-------|-------|-------|--------|-----------
+POST     /api/admin/coupons                                                                 9     0(0.00%) |    672      47    2129    280 |    0.17        0.00
+GET      /api/admin/report                                                                 41     0(0.00%) |   1136      68    5300    660 |    0.77        0.00
+POST     /api/carts                                                                       575     0(0.00%) |    909      30    8620    420 |   10.85        0.00
+GET      /api/carts/[id]                                                                  575     0(0.00%) |    776      20    9006    310 |   10.85        0.00
+GET      /api/carts/[id] (404)                                                            111     0(0.00%) |    714      22    4311    330 |    2.09        0.00
+POST     /api/carts/[id]/checkout                                                         562     0(0.00%) |   1757      89   13408   1100 |   10.61        0.00
+POST     /api/carts/[id]/checkout (retry)                                                  27     0(0.00%) |    966      31    6862    300 |    0.51        0.00
+POST     /api/carts/[id]/checkout -> 402 declined                                          13     0(0.00%) |   2472     306    8847   1600 |    0.25        0.00
+PUT      /api/carts/[id]/items/[product]                                                 1187     0(0.00%) |   1165      42   11947    650 |   22.40        0.00
+GET      /api/orders/[id]                                                                 562     0(0.00%) |    716      20    8415    310 |   10.61        0.00
+GET      /api/products                                                                    268     0(0.00%) |    993      20    6754    440 |    5.06        0.00
+--------|----------------------------------------------------------------------------|-------|-------------|-------|-------|-------|-------|--------|-----------
+         Aggregated                                                                      3930     0(0.00%) |   1068      20   13408    530 |   74.17        0.00
+
+Response time percentiles (approximated)
+Type     Name                                                                                  50%    66%    75%    80%    90%    95%    98%    99%  99.9% 99.99%   100% # reqs
+--------|--------------------------------------------------------------------------------|--------|------|------|------|------|------|------|------|------|------|------|------
+POST     /api/admin/coupons                                                                    280    430   1300   1400   2100   2100   2100   2100   2100   2100   2100      9
+GET      /api/admin/report                                                                     660   1300   1400   1500   2600   3700   5300   5300   5300   5300   5300     41
+POST     /api/carts                                                                            420    740   1100   1300   2300   4300   5000   6000   8600   8600   8600    575
+GET      /api/carts/[id]                                                                       310    620    900   1200   1900   3100   5200   6800   9000   9000   9000    575
+GET      /api/carts/[id] (404)                                                                 330    560    910   1200   1800   2700   3700   3900   4300   4300   4300    111
+POST     /api/carts/[id]/checkout                                                             1100   1600   2300   2600   4400   6400   7400   8200  13000  13000  13000    562
+POST     /api/carts/[id]/checkout (retry)                                                      300    510   1300   1800   3200   3500   6900   6900   6900   6900   6900     27
+POST     /api/carts/[id]/checkout -> 402 declined                                             1600   2100   2700   5100   5600   8800   8800   8800   8800   8800   8800     13
+PUT      /api/carts/[id]/items/[product]                                                       650   1000   1400   1700   2700   4200   6100   8000  12000  12000  12000   1187
+GET      /api/orders/[id]                                                                      310    600    850   1100   1700   2600   4700   6700   8400   8400   8400    562
+GET      /api/products                                                                         440    770   1300   1700   3100   4400   5100   5300   6800   6800   6800    268
+--------|--------------------------------------------------------------------------------|--------|------|------|------|------|------|------|------|------|------|------|------
+         Aggregated                                                                            530    930   1300   1600   2600   4300   6100   7000  11000  13000  13000   3930
+
+
+Requests per API instance (X-Instance):
+  d8a2b6d0ff84     1376   35.0%
+  c307246c00e0     1288   32.8%
+  b94f81a47850     1266   32.2%
+== verify
+
+Invariant checks (550 orders placed during the run)
+  PASS  headphones: stock taken == quantity sold                          taken=357 sold=357
+  PASS  headphones: stock never negative                                  stock=99643
+  PASS  lamp-limited: stock taken == quantity sold                        taken=0 sold=0
+  PASS  lamp-limited: stock never negative                                stock=50
+  PASS  lamp-limited: sold <= starting stock                              sold=0 start=50
+  PASS  mug: stock taken == quantity sold                                 taken=336 sold=336
+  PASS  mug: stock never negative                                         stock=99664
+  PASS  notebook: stock taken == quantity sold                            taken=360 sold=360
+  PASS  notebook: stock never negative                                    stock=99640
+  PASS  sticker: stock taken == quantity sold                             taken=309 sold=309
+  PASS  sticker: stock never negative                                     stock=99691
+  PASS  tshirt: stock taken == quantity sold                              taken=349 sold=349
+  PASS  tshirt: stock never negative                                      stock=99651
+  PASS  no order left pending                                             pending=0
+  PASS  net == gross - discounts                                          net=15685934 gross=15687334 disc=1400
+  PASS  coupons generated == available + reserved + redeemed              {"generated": 29, "available": 22, "reserved": 0, "redeemed": 7}
+  PASS  no coupon left reserved                                           reserved=0
+  PASS  outbox fully published                                            {"unpublished": 0, "published": 2003, "failing": 71}
+  PASS  no new outbox publish failures                                    failing before=71 after=71
+  PASS  consumer notifications: each placed order processed exactly once  processed=550 placed=550
+  PASS  consumer rewards: each placed order processed exactly once        processed=550 placed=550
+
+ALL INVARIANTS HOLD

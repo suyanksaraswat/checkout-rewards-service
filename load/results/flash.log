@@ -1,0 +1,59 @@
+== prepare (flash)
+Prepared: stock {'headphones': 100000, 'lamp-limited': 50, 'mug': 100000, 'notebook': 100000, 'sticker': 100000, 'tshirt': 100000}; orders_placed=3074 pending=0 -> /Users/suyanksaraswat/uniblox-assignment/load/results/flash.start.json
+== load: 200 users, spawn 100/s, 20s against http://localhost:8000
+[2026-12-02 12:59:37,648] Suyanks-MacBook-Pro/INFO/locust.main: Starting Locust 2.47.0
+[2026-12-02 12:59:37,649] Suyanks-MacBook-Pro/INFO/locust.main: Run time limit set to 20 seconds
+[2026-12-02 12:59:37,650] Suyanks-MacBook-Pro/INFO/locust.runners: Ramping to 200 users at a rate of 100.00 per second
+[2026-12-02 12:59:38,660] Suyanks-MacBook-Pro/INFO/locust.runners: All users spawned: {"FlashSaleBuyer": 200} (200 total users)
+[2026-12-02 12:59:57,440] Suyanks-MacBook-Pro/INFO/locust.main: --run-time limit reached, shutting down
+[2026-12-02 12:59:57,494] Suyanks-MacBook-Pro/INFO/locust.main: Shutting down (exit code 0)
+Type     Name                                                                          # reqs      # fails |    Avg     Min     Max    Med |   req/s  failures/s
+--------|----------------------------------------------------------------------------|-------|-------------|-------|-------|-------|-------|--------|-----------
+POST     /api/carts                                                                       200     0(0.00%) |   1597      86    3935    640 |   38.69        0.00
+POST     /api/carts/[id]/checkout (flash sale)                                             50     0(0.00%) |   1973     341    3741   1800 |    9.67        0.00
+POST     /api/carts/[id]/checkout (flash sale) -> 409 out of stock                         65     0(0.00%) |   2833      55    3938   3400 |   12.58        0.00
+PUT      /api/carts/[id]/items/[product]                                                  200     0(0.00%) |    822      19    3816    440 |   38.69        0.00
+--------|----------------------------------------------------------------------------|-------|-------------|-------|-------|-------|-------|--------|-----------
+         Aggregated                                                                       515     0(0.00%) |   1489      19    3938    680 |   99.64        0.00
+
+Response time percentiles (approximated)
+Type     Name                                                                                  50%    66%    75%    80%    90%    95%    98%    99%  99.9% 99.99%   100% # reqs
+--------|--------------------------------------------------------------------------------|--------|------|------|------|------|------|------|------|------|------|------|------
+POST     /api/carts                                                                            640   3200   3700   3700   3800   3900   3900   3900   3900   3900   3900    200
+POST     /api/carts/[id]/checkout (flash sale)                                                1800   2700   2900   3200   3500   3500   3700   3700   3700   3700   3700     50
+POST     /api/carts/[id]/checkout (flash sale) -> 409 out of stock                            3400   3600   3700   3700   3800   3800   3900   3900   3900   3900   3900     65
+PUT      /api/carts/[id]/items/[product]                                                       440    600    930   1300   2700   3500   3600   3800   3800   3800   3800    200
+--------|--------------------------------------------------------------------------------|--------|------|------|------|------|------|------|------|------|------|------|------
+         Aggregated                                                                            680   2000   3200   3500   3700   3800   3900   3900   3900   3900   3900    515
+
+
+Requests per API instance (X-Instance):
+  b94f81a47850      179   34.8%
+  c307246c00e0      178   34.6%
+  d8a2b6d0ff84      158   30.7%
+== verify
+
+Invariant checks (50 orders placed during the run)
+  PASS  headphones: stock taken == quantity sold                          taken=0 sold=0
+  PASS  headphones: stock never negative                                  stock=100000
+  PASS  lamp-limited: stock taken == quantity sold                        taken=50 sold=50
+  PASS  lamp-limited: stock never negative                                stock=0
+  PASS  lamp-limited: sold <= starting stock                              sold=50 start=50
+  PASS  mug: stock taken == quantity sold                                 taken=0 sold=0
+  PASS  mug: stock never negative                                         stock=100000
+  PASS  notebook: stock taken == quantity sold                            taken=0 sold=0
+  PASS  notebook: stock never negative                                    stock=100000
+  PASS  sticker: stock taken == quantity sold                             taken=0 sold=0
+  PASS  sticker: stock never negative                                     stock=100000
+  PASS  tshirt: stock taken == quantity sold                              taken=0 sold=0
+  PASS  tshirt: stock never negative                                      stock=100000
+  PASS  no order left pending                                             pending=0
+  PASS  net == gross - discounts                                          net=23879967 gross=23881367 disc=1400
+  PASS  coupons generated == available + reserved + redeemed              {"generated": 40, "available": 33, "reserved": 0, "redeemed": 7}
+  PASS  no coupon left reserved                                           reserved=0
+  PASS  outbox fully published                                            {"unpublished": 0, "published": 3053, "failing": 71}
+  PASS  no new outbox publish failures                                    failing before=71 after=71
+  PASS  consumer notifications: each placed order processed exactly once  processed=50 placed=50
+  PASS  consumer rewards: each placed order processed exactly once        processed=50 placed=50
+
+ALL INVARIANTS HOLD
