@@ -221,6 +221,34 @@ What they cover:
 
 Tests need Postgres on purpose: the concurrency tests depend on real row locks, which SQLite does not provide.
 
+## Load testing
+
+[Locust](https://locust.io) scenarios in [`load/`](load/) drive the running stack with many concurrent users:
+
+- a realistic mix: browse, build carts, check out with occasional coupons, declines, lost payment responses and
+  immediate retries, view orders, admin reports;
+- a flash sale: hundreds of users racing for a limited product.
+
+After every run, `load/verify.py` checks the invariants against the starting snapshot and fails on any violation:
+- stock taken equals quantity sold, for every product;
+- no oversell;
+- nothing left pending or reserved;
+- revenue and coupon counts reconcile;
+- every placed order was processed exactly once by each RabbitMQ consumer.
+
+```bash
+make load            # 100 users against the running stack, then verify
+make load-compare    # same load at 1 and at 3 api/worker/consumer replicas
+make load-flash      # 200 users race for 50 lamps
+```
+
+Results are in [`load/results/SUMMARY.md`](load/results/SUMMARY.md):
+- All invariants held in every run, and nginx split traffic ⅓ per replica.
+- The first runs exposed a real bottleneck: a new Postgres connection per request. Fixing it raised throughput
+  from 217 to 398 RPS on one replica, and from 74 to 323 RPS on three.
+- Laptop numbers share one CPU pool across every container, so they show correctness and relative effects, not
+  production capacity.
+
 ## Code quality: lint, format, CI
 
 | Layer | What runs | How |
