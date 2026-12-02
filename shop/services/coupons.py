@@ -5,7 +5,7 @@ import secrets
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Max
+from django.db.models import Max, OuterRef, Subquery
 
 from shop import errors
 from shop.models import Coupon, Order
@@ -19,7 +19,7 @@ def _new_code(percent: int) -> str:
 
 def milestone_status() -> dict:
     n = settings.COUPON_EVERY_N_ORDERS
-    orders_placed = Order.objects.count()
+    orders_placed = Order.objects.filter(status=Order.Status.PLACED).count()
     last = Coupon.objects.aggregate(m=Max("milestone"))["m"] or 0
     next_milestone = last + n
     return {
@@ -54,4 +54,5 @@ def generate_coupon() -> Coupon:
 
 
 def list_coupons():
-    return Coupon.objects.select_related("redeemed_by").all()
+    holders = Order.objects.exclude(status=Order.Status.FAILED).filter(coupon_id=OuterRef("pk")).values("id")[:1]
+    return Coupon.objects.annotate(order_id=Subquery(holders))

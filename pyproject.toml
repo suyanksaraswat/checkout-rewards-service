@@ -3,16 +3,20 @@ name = "checkout-rewards"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "celery[redis]>=5.4",
     "dj-database-url>=2.3",
     "django>=5.2,<5.3",
     "djangorestframework>=3.16",
     "drf-spectacular>=0.28",
     "gunicorn>=23",
     "psycopg[binary]>=3.2",
+    "redis>=5.0",
 ]
 
 [dependency-groups]
 dev = [
+    "httpx>=0.29.0",
+    "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-django>=4.14.0",
     "ruff>=0.17.6",
@@ -22,10 +26,34 @@ dev = [
 line-length = 120
 target-version = "py312"
 extend-exclude = ["shop/migrations"]
+force-exclude = true  # also when pre-commit passes excluded files explicitly
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "DJ"]
-ignore = ["DJ008"]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # import order
+    "B",        # bugbear
+    "UP",       # pyupgrade
+    "DJ",       # django
+    "SIM",      # simplifications
+    "RUF",      # ruff-specific
+    "BLE",      # blind except (each one must be justified with a noqa)
+    "PT",       # pytest style
+    "T20",      # no print() in application code
+    "C4",       # comprehensions
+]
+ignore = [
+    "DJ008",    # __str__ on every model adds nothing for an API-only service
+    "RUF012",   # mutable class attributes are idiomatic in Django/DRF (Meta.fields, throttle_classes)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"load/*" = ["T20"]     # load-test scripts report to stdout
+"e2e/*" = ["T20"]
+
+[tool.ruff.format]
+docstring-code-format = true
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings"

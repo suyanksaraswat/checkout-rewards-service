@@ -8,7 +8,7 @@ from django.conf import settings
 from django.db import transaction
 
 from shop import errors, money
-from shop.models import Cart, CartItem, Product
+from shop.models import Cart, CartItem, Order, Product
 
 
 @dataclass(frozen=True)
@@ -53,9 +53,14 @@ def _lock_open_cart(cart_id) -> Cart:
         raise errors.CartNotOpen(
             "Cart has already been checked out and can no longer change.",
             cart_id=str(cart.id),
-            order_id=str(cart.order.id),
+            order_id=str(live_order_id(cart)),
         )
     return cart
+
+
+def live_order_id(cart: Cart) -> uuid.UUID | None:
+    """The cart's pending or placed order; failed attempts do not count."""
+    return cart.orders.exclude(status=Order.Status.FAILED).values_list("id", flat=True).first()
 
 
 def create_cart() -> Cart:
@@ -70,9 +75,7 @@ def view_cart(cart_id) -> CartView:
 
 
 def build_view(cart: Cart) -> CartView:
-    order_id = None
-    if cart.status == Cart.Status.CHECKED_OUT:
-        order_id = cart.order.id
+    order_id = live_order_id(cart) if cart.status == Cart.Status.CHECKED_OUT else None
     lines = []
     for item in cart.items.select_related("product"):
         product = item.product

@@ -2,6 +2,7 @@ import uuid
 
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Now
 
 
 class Product(models.Model):
@@ -50,6 +51,7 @@ class CartItem(models.Model):
 class Coupon(models.Model):
     class Status(models.TextChoices):
         AVAILABLE = "available"
+        RESERVED = "reserved"  # held by an order whose payment is not yet confirmed
         REDEEMED = "redeemed"
 
     code = models.CharField(primary_key=True, max_length=32)
@@ -69,23 +71,55 @@ class Coupon(models.Model):
 
 
 class Order(models.Model):
+    class Status(models.TextChoices):
+        PENDING_PAYMENT = "pending_payment"
+        PLACED = "placed"
+        FAILED = "failed"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    cart = models.OneToOneField(Cart, on_delete=models.PROTECT, related_name="order")
-    coupon = models.OneToOneField(Coupon, null=True, blank=True, on_delete=models.PROTECT, related_name="redeemed_by")
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING_PAYMENT)
+    cart = models.ForeignKey(Cart, on_delete=models.PROTECT, related_name="orders")
+    coupon = models.ForeignKey(Coupon, null=True, blank=True, on_delete=models.PROTECT, related_name="orders")
     discount_percent = models.PositiveSmallIntegerField(default=0)
     subtotal_cents = models.PositiveBigIntegerField()
     discount_cents = models.PositiveBigIntegerField()
     total_cents = models.PositiveBigIntegerField()
     payment_reference = models.CharField(max_length=64, default="")
-    placed_at = models.DateTimeField(auto_now_add=True)
+    failure_reason = models.CharField(max_length=64, default="", blank=True)
+    # Database clock, not the app container's: N containers' clocks drift, and the reconciler's "pending for
+    # longer than T" must be measured against one clock.
+    created_at = models.DateTimeField(db_default=Now(), db_index=True)
+    placed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        ordering = ["placed_at"]
+        ordering = ["created_at"]
         constraints = [
             models.CheckConstraint(
                 condition=Q(total_cents=models.F("subtotal_cents") - models.F("discount_cents")),
                 name="order_total_is_subtotal_minus_discount",
             ),
+            # A failed attempt releases its cart and coupon; any other order holds them exclusively.
+            models.UniqueConstraint(fields=["cart"], condition=~Q(status="failed"), name="one_live_order_per_cart"),
+            models.UniqueConstraint(
+                fields=["coupon"], condition=~Q(status="failed"), name="coupon_held_by_one_live_order"
+            ),
+        ]
+
+
+class OutboxEvent(models.Model):
+    """Written in the same transaction as the state change it describes; relayed to handlers by Celery."""
+
+    topic = models.CharField(max_length=64)
+    payload = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+    last_error = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["id"]
+        indexes = [
+            models.Index(fields=["id"], condition=Q(published_at__isnull=True), name="outbox_unpublished"),
         ]
 
 
@@ -99,3 +133,17 @@ class OrderLine(models.Model):
 
     class Meta:
         ordering = ["id"]
+
+
+class ProcessedEvent(models.Model):
+    """Inbox: one row per (consumer, event) applied. Inserted in the same transaction as the consumer's effect,
+    so a redelivered message is recognised and skipped."""
+
+    consumer = models.CharField(max_length=64)
+    event_id = models.BigIntegerField()
+    processed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["consumer", "event_id"], name="event_processed_once_per_consumer")
+        ]

@@ -19,6 +19,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "shop.middleware.RequestContextMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
 ]
@@ -76,6 +77,7 @@ SPECTACULAR_SETTINGS = {
         {"name": "Checkout", "description": "Turn a cart into an order. Safe to retry."},
         {"name": "Orders", "description": "Placed orders with price snapshots."},
         {"name": "Admin", "description": "Administrative operations (would require staff auth)."},
+        {"name": "Ops", "description": "Health checks for load balancers and orchestrators."},
     ],
 }
 
@@ -89,9 +91,55 @@ if not 1 <= COUPON_PERCENT_OFF <= 100:
 
 MAX_LINE_QUANTITY = 100
 
+# ---------- Redis, Celery, scheduled jobs ----------
+# Redis is optional: without REDIS_URL (unit tests, bare `make run`) the cache is in-process and no Celery
+# tasks are dispatched. With it (docker compose) Redis backs the cache, rate limits and the Celery broker.
+REDIS_URL = os.environ.get("REDIS_URL")
+
+if REDIS_URL:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.redis.RedisCache", "LOCATION": REDIS_URL}}
+else:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+
+# RabbitMQ carries Celery tasks and domain events (see shop/services/events.py). Unit tests use kombu's in-memory
+# transport, so neither broker is needed to run them.
+RABBITMQ_URL = os.environ.get("RABBITMQ_URL")
+CELERY_BROKER_URL = RABBITMQ_URL or REDIS_URL or "memory://"
+EVENTS_BROKER_URL = RABBITMQ_URL or "memory://"
+EVENTS_PREFETCH = int(os.environ.get("EVENTS_PREFETCH", "10"))
+ORDER_RECEIPTS_EMAIL = os.environ.get("ORDER_RECEIPTS_EMAIL", "customer@store.test")
+CELERY_TASK_ACKS_LATE = True  # a task lost with its worker is redelivered; every task is idempotent
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+
+# How long a checkout may sit in PENDING_PAYMENT before the reconciler asks the provider what happened.
+PAYMENT_PENDING_TIMEOUT_SECONDS = int(os.environ.get("PAYMENT_PENDING_TIMEOUT_SECONDS", "120"))
+RECONCILE_INTERVAL_SECONDS = float(os.environ.get("RECONCILE_INTERVAL_SECONDS", "60"))
+OUTBOX_RELAY_INTERVAL_SECONDS = float(os.environ.get("OUTBOX_RELAY_INTERVAL_SECONDS", "30"))
+
+CELERY_BEAT_SCHEDULE = {
+    "reconcile-stuck-payments": {"task": "shop.tasks.reconcile_stuck_payments", "schedule": RECONCILE_INTERVAL_SECONDS},
+    # Safety net: events are normally relayed right after commit; this catches any whose nudge was lost.
+    "relay-outbox": {"task": "shop.tasks.relay_outbox", "schedule": OUTBOX_RELAY_INTERVAL_SECONDS},
+}
+OUTBOX_DISPATCH_ON_COMMIT = bool(RABBITMQ_URL or REDIS_URL)
+
+# Per-client checkout rate limit, shared across instances through the Redis cache. "off" disables it.
+_rate = os.environ.get("CHECKOUT_RATE_LIMIT", "120/min")
+CHECKOUT_RATE_LIMIT = None if _rate == "off" else _rate
+
+ADMINS = [("Store admin", os.environ.get("ADMIN_EMAIL", "admin@store.test"))]
+SERVER_EMAIL = "shop@store.test"
+EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "filters": {"request_context": {"()": "shop.middleware.RequestContextFilter"}},
+    "formatters": {
+        "plain": {"format": "%(asctime)s %(levelname)s [%(instance)s %(request_id)s] %(name)s: %(message)s"}
+    },
+    "handlers": {"console": {"class": "logging.StreamHandler", "filters": ["request_context"], "formatter": "plain"}},
     "root": {"handlers": ["console"], "level": os.environ.get("LOG_LEVEL", "INFO")},
 }
