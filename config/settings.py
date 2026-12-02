@@ -104,11 +104,12 @@ if REDIS_URL:
 else:
     CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
-# RabbitMQ carries Celery tasks and domain events (see shop/services/events.py). Unit tests use kombu's in-memory
+# RabbitMQ carries Celery tasks and domain events (see shop/services/events.py). Without it (the free single-container
+# Render deploy) both fall back to Redis: same kombu code, but no dead-letter queues. Unit tests use kombu's in-memory
 # transport, so neither broker is needed to run them.
 RABBITMQ_URL = os.environ.get("RABBITMQ_URL")
 CELERY_BROKER_URL = RABBITMQ_URL or REDIS_URL or "memory://"
-EVENTS_BROKER_URL = RABBITMQ_URL or "memory://"
+EVENTS_BROKER_URL = RABBITMQ_URL or REDIS_URL or "memory://"
 EVENTS_PREFETCH = int(os.environ.get("EVENTS_PREFETCH", "10"))
 ORDER_RECEIPTS_EMAIL = os.environ.get("ORDER_RECEIPTS_EMAIL", "customer@store.test")
 CELERY_TASK_ACKS_LATE = True  # a task lost with its worker is redelivered; every task is idempotent
