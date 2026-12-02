@@ -70,5 +70,6 @@ def test_report_reconciles_with_orders_and_coupons_and_does_not_mutate(api, prod
     assert first["discounts_cents"] == sum(o["discount_cents"] for o in orders) == 33
     assert first["net_revenue_cents"] == first["gross_revenue_cents"] - first["discounts_cents"]
     assert {p["product_id"]: p["quantity_sold"] for p in first["products"]} == {"mug": 2, "sticker": 4}
-    assert first["coupons"] == {"generated": 2, "available": 1, "redeemed": 1}
+    assert first["coupons"] == {"generated": 2, "available": 1, "reserved": 0, "redeemed": 1}
+    assert first["orders_pending_payment"] == 0
     assert first["coupons"]["redeemed"] == sum(1 for o in orders if o["coupon_code"])

@@ -23,5 +23,5 @@ def test_percent_discount_rounds_half_up_and_never_exceeds_subtotal(subtotal, pe
 
 
 def test_percent_discount_rejects_out_of_range_percent():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="percent"):
         percent_discount(100, 101)

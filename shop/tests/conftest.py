@@ -2,11 +2,13 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from django.core.cache import cache
 from django.db import connection
+from kombu import Queue
 from rest_framework.test import APIClient
 
 from shop.models import Coupon, Product
-from shop.services import payments
+from shop.services import events
 
 
 @pytest.fixture
@@ -46,11 +48,31 @@ def cart_with(api):
     return make
 
 
-@pytest.fixture
-def declining_payments():
-    previous = payments.use_gateway(payments.DecliningPaymentGateway())
+@pytest.fixture(autouse=True)
+def isolated_cache(settings):
+    """Unit tests use the in-process cache (Redis only in Docker); clear it so fake-payment records and
+    rate-limit counters never leak between tests. Rate limiting is off except in its own test."""
+    settings.CHECKOUT_RATE_LIMIT = None
+    cache.clear()
     yield
-    payments.use_gateway(previous)
+    cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def empty_event_queues():
+    """Unit tests publish to kombu's in-memory broker, which is process-global: start each test empty."""
+
+    def purge():
+        with events.connection() as conn:
+            for entity in events.topology():
+                bound = entity(conn.default_channel)
+                bound.declare()
+                if isinstance(entity, Queue):
+                    bound.purge()
+
+    purge()
+    yield
+    purge()
 
 
 def race(fn, args_list):

@@ -50,9 +50,13 @@ def test_retrying_the_same_checkout_concurrently_creates_one_order(product, cart
 
     results = race(checkout_over_http, [(cart_id,)] * 8)
 
-    assert statuses(results) == {201: 1, 200: 7}
+    # Retries that land while the first attempt is still charging see it pending (202); later ones see it
+    # placed (200). Either way they all get the same order and nothing is charged or decremented twice.
+    codes = statuses(results)
+    assert codes[201] == 1
+    assert codes[200] + codes[202] == 7
     assert len({body["id"] for _, body in results}) == 1
-    assert Order.objects.count() == 1
+    assert Order.objects.get().status == Order.Status.PLACED
     assert Product.objects.get(pk="mug").stock == 8
 
 
@@ -70,7 +74,9 @@ def test_one_coupon_cannot_be_redeemed_by_two_concurrent_checkouts(product, coup
     assert {body["error"]["code"] for code, body in results if code == 409} == {"COUPON_ALREADY_REDEEMED"}
     winner = next(body for code, body in results if code == 201)
     assert winner["discount_cents"] == 100
-    assert Coupon.objects.get(pk="SAVE10-RACE").redeemed_by.id.hex == winner["id"].replace("-", "")
+    coupon_row = Coupon.objects.get(pk="SAVE10-RACE")
+    assert coupon_row.status == Coupon.Status.REDEEMED
+    assert str(Order.objects.get(coupon=coupon_row).id) == winner["id"]
     assert Cart.objects.filter(status=Cart.Status.OPEN).count() == 5
 
 
@@ -105,4 +111,5 @@ def test_cart_edit_racing_checkout_is_either_included_or_rejected(product, cart_
         if edit_status == 201:
             assert ordered == {"mug", "tshirt"}, "edit was accepted but missed by the order"
         else:
-            assert edit_status == 409 and ordered == {"mug"}
+            assert edit_status == 409
+            assert ordered == {"mug"}

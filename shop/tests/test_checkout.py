@@ -14,6 +14,8 @@ def test_checkout_places_order_and_decrements_stock(api, product, cart_with):
 
     assert r.status_code == 201
     order = r.json()
+    assert order["status"] == "placed"
+    assert order["placed_at"] is not None
     assert (order["subtotal_cents"], order["discount_cents"], order["total_cents"]) == (3499, 0, 3499)
     assert Product.objects.get(pk="mug").stock == 8
     assert Product.objects.get(pk="sticker").stock == 7
@@ -57,18 +59,28 @@ def test_used_and_unknown_coupons_are_rejected(api, product, coupon, cart_with):
     assert Cart.objects.get(pk=second).status == Cart.Status.OPEN
 
 
-def test_failed_payment_leaves_coupon_stock_and_cart_untouched(api, product, coupon, cart_with, declining_payments):
+def test_declined_payment_releases_coupon_and_stock_and_allows_a_new_attempt(api, product, coupon, cart_with):
     product("mug", stock=5)
     coupon("SAVE10-TEST")
     cart_id = cart_with({"mug": 2})
+    url = f"/api/carts/{cart_id}/checkout"
 
-    r = api.post(f"/api/carts/{cart_id}/checkout", {"coupon_code": "SAVE10-TEST"}, format="json")
+    declined = api.post(url, {"coupon_code": "SAVE10-TEST", "payment_token": "tok_decline"}, format="json")
 
-    assert (r.status_code, r.json()["error"]["code"]) == (402, "PAYMENT_DECLINED")
+    assert (declined.status_code, declined.json()["error"]["code"]) == (402, "PAYMENT_DECLINED")
     assert Coupon.objects.get(pk="SAVE10-TEST").status == Coupon.Status.AVAILABLE
     assert Product.objects.get(pk="mug").stock == 5
     assert Cart.objects.get(pk=cart_id).status == Cart.Status.OPEN
-    assert Order.objects.count() == 0
+    failed = Order.objects.get()
+    assert (failed.status, failed.failure_reason) == (Order.Status.FAILED, "payment_declined")
+
+    retry = api.post(url, {"coupon_code": "SAVE10-TEST"}, format="json")
+
+    assert retry.status_code == 201
+    assert retry.json()["status"] == "placed"
+    assert retry.json()["id"] != str(failed.id)
+    assert Coupon.objects.get(pk="SAVE10-TEST").status == Coupon.Status.REDEEMED
+    assert Product.objects.get(pk="mug").stock == 3
 
 
 def test_stock_failure_does_not_consume_the_coupon(api, product, coupon, cart_with):
