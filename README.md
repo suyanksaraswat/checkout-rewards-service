@@ -6,6 +6,21 @@ Redis, RabbitMQ and Celery.
 
 Design reasoning, invariants and trade-offs are in **[DECISIONS.md](DECISIONS.md)**.
 
+## Live demo
+
+**Swagger UI: https://checkout-rewards-service.onrender.com/api/docs/** (health: `/api/health`)
+
+This runs on Render's free tier, which brings three caveats:
+- The first request after 15 idle minutes takes about a minute while the container wakes up.
+- The data is shared with anyone else trying it.
+- The free database expires after 30 days.
+
+Free Render has no background workers and no RabbitMQ. So one container runs everything the compose stack
+spreads over many: gunicorn, a Celery worker with embedded beat, and the event consumers
+([deploy/render-start.sh](deploy/render-start.sh)). Render Key Value (Redis) is the broker for both Celery and the
+domain events. The code path is the same, but there are no dead-letter queues. The full multi-container setup is
+`docker-compose.yml` below, and the deploy is declared in [render.yaml](render.yaml).
+
 ## Run it
 
 Requires Docker.
