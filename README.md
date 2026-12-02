@@ -281,4 +281,4 @@ deploy/nginx.conf       load balancer in front of the scaled api replicas
 
 ## Time spent
 
-_TODO: fill in, approximately._
+About 2 hours, working with an AI coding assistant (see DECISIONS.md §9).

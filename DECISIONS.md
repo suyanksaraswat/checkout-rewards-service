@@ -542,36 +542,46 @@ asserts that requests are spread across at least two replicas.
 
 ## 9. How I used AI tools
 
-> **Note for the candidate:** rewrite this section in your own words before submitting. It must be your account.
+I used Claude Code heavily. I chose the stack (Django/DRF/Postgres, the same conventions as another backend of
+mine), the scope and the priorities. The AI generated most of the code, tests and documentation, and ran the
+test suites, end-to-end tests and load tests. My job was steering: deciding what to build, overriding its
+recommendations where I disagreed, and requiring every guarantee to be shown by a test that can fail.
 
-I used Claude Code as a pair programmer: it scaffolded the Django project from the conventions of another
-project of mine, drafted the services, tests and this document, and ran the suite. I reviewed every file and
-ran the system myself. Places where the AI output was wrong or weak, and was corrected:
+**Where I redirected the AI:**
 
-1. **A concurrency test that could not fail.** The first coupon race test put all six competing carts on the
-   same product. I removed the coupon lock to check the test could fail, and it still passed: the product row
-   lock serialized the checkouts and masked the bug. The test now uses a distinct product per cart, so the coupon
-   is the only contended row. This is why §1 lists a mutation check for every lock.
-2. **Payment ordering, then payment placement.** The first draft charged payment *before* the stock, order and
-   coupon writes, so a failure in our own writes could happen after money moved. It was first moved to the last
-   step before commit, and then out of the transaction entirely (the two-phase checkout), once I accepted that
-   holding row locks across a provider call was the bigger risk.
-3. **Snapshot isolation in the report.** The draft issued `SET TRANSACTION ISOLATION LEVEL` unconditionally. It
-   failed in tests, where the call runs inside an outer transaction (PostgreSQL only allows it as the first
-   statement). It now sets isolation only when it owns the transaction, and the reconciliation test runs
-   with real transactions so the production path is covered.
-4. **Outbox batch poisoning, then the relay's whole design.** The first outbox relay ran every event's
-   handlers directly inside the batch transaction. In PostgreSQL, one handler's database error would have
-   aborted the whole transaction, so no event in the batch could be marked published or failed. A per-event
-   savepoint fixed that, but it exposed the deeper problem: the relay was running every side effect itself.
-   It now only publishes to RabbitMQ, and each side effect is its own consumer with its own queue, dead-letter
-   queue and inbox idempotency.
-5. **A test seam that only tests could use.** The first payment seam swapped `Declining`/`TimingOut` gateway
-   subclasses globally in tests. That could not be driven from Swagger or the e2e suite, and swapping a global
-   in threaded tests is fragile. It was replaced by per-request test tokens (`tok_decline`, `tok_timeout`, …),
-   like a real provider's test cards.
-6. **Rejected:** SQLite for tests "for simplicity". SQLite ignores `SELECT … FOR UPDATE`, so the race tests
-   would pass whether or not the locks existed.
+1. **Scaling infrastructure.** The AI's first recommendation was not to add Celery, Redis or a queue, because
+   every operation finished inside the request. I disagreed: I wanted the design to show how it runs across many
+   containers. Rather than bolt the tools on, we tied each one to a real gap:
+   - payment moved out of the database transaction, with a Celery beat reconciler for lost payment responses;
+   - a transactional outbox;
+   - Redis-backed rate limits that hold across instances;
+   - a migrate job, a database clock, and request IDs for multi-container problems.
+2. **RabbitMQ.** The AI pushed back again (Redis was already the broker, and the outbox made broker
+   durability less critical). I asked for it anyway. The useful result was a better design, not just another
+   service: side effects became independent consumers, each with its own queue, dead-letter queue, horizontal
+   scaling and inbox de-duplication.
+3. **Load testing.** I asked for proof under many concurrent users. The first run showed 3 API replicas
+   running 3× *slower* than 1. The cause was a default the AI had chosen: a new Postgres connection for every
+   request. Fixing it took one replica from 217 to 398 RPS and three from 74 to 323 RPS, with every invariant
+   holding (`load/results/SUMMARY.md`).
+
+**Defects in AI-generated code, caught by tests and mutation checks during development:**
+
+4. **A concurrency test that could not fail.** The first coupon race test put all competing carts on the same
+   product. With the coupon lock removed, it still passed, because the product lock serialized the checkouts.
+   It now uses distinct products. Since then, every lock and guard is mutation-checked (§1).
+5. **Payment ordering.** The first draft charged payment *before* the stock, order and coupon writes, so a
+   failure in our own writes could happen after money moved. The charge moved to the last step before commit,
+   then out of the transaction entirely.
+6. **Snapshot isolation.** The report issued `SET TRANSACTION ISOLATION LEVEL` unconditionally, which fails
+   inside an outer transaction. It now sets isolation only when it owns the transaction.
+7. **Outbox batch poisoning.** The first relay ran handlers inside the batch transaction, so one database
+   error would abort the whole batch. A savepoint fixed it, and later the relay stopped running handlers at
+   all (item 2).
+8. **Event publishing.** The first RabbitMQ publisher passed a dict while declaring it pre-serialized JSON.
+   The unit tests and the e2e fan-out test both caught it before it shipped.
+9. **Rejected:** SQLite for tests. It ignores `SELECT … FOR UPDATE`, so the race tests would pass with or without
+   the locks.
 
 ## 10. With two more hours, I would look first at
 
