@@ -60,6 +60,22 @@ paths:
                         unrewarded_milestones: 0
                   summary: NO_ELIGIBLE_MILESTONE
           description: NO_ELIGIBLE_MILESTONE
+  /api/admin/events:
+    get:
+      operationId: admin_events_retrieve
+      description: How many committed events are still waiting to be published, and
+        how many each consumer has applied. Every placed order produces one `order.placed`
+        event that each consumer applies once.
+      summary: Event pipeline status (outbox -> RabbitMQ -> consumers)
+      tags:
+      - Admin
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventsStatusOut'
+          description: ''
   /api/admin/products/{product_id}:
     patch:
       operationId: admin_products_partial_update
@@ -183,9 +199,15 @@ paths:
     post:
       operationId: carts_checkout_create
       description: |-
-        Validates the cart, reserves stock, applies an optional coupon, takes (fake) payment and places the order in a single transaction. Any failure leaves stock, coupon and cart untouched.
+        1. **Reserve** (one transaction): validate the cart, take stock, hold the coupon, create the order as `pending_payment`.
+        2. **Charge** the payment provider with no database locks held.
+        3. **Finalize**: `placed` (coupon redeemed), or `failed` (stock and coupon released, cart reopened).
 
-        **Retries:** the cart is the idempotency key. Repeating the request for a cart that is already checked out with the same `coupon_code` returns the original order with **200** and header `Idempotent-Replay: true`. Any other request against a checked-out cart is `409 CART_ALREADY_CHECKED_OUT` and includes the existing `order_id`.
+        If the provider's answer is lost (`tok_timeout*`), the order stays `pending_payment` and this returns **202**; a background reconciler (Celery beat) asks the provider and finalizes it. Poll `GET /orders/{id}`.
+
+        **Retries:** the cart is the idempotency key. Repeating the request for a cart whose order is pending or placed, with the same `coupon_code`, returns that order (**202** pending / **200** placed) with header `Idempotent-Replay: true`. A different request is `409 CART_ALREADY_CHECKED_OUT`. After a declined payment (**402**) the cart is open again and a new attempt is allowed.
+
+        Rate-limited per client (`429 RATE_LIMITED`, `Retry-After`).
       summary: Check out a cart (idempotent, retry-safe)
       parameters:
       - in: path
@@ -209,6 +231,10 @@ paths:
                   coupon_code: SAVE10-ABCD2345
                   expected_subtotal_cents: 4997
                 summary: With coupon and price guard
+              SimulateALostProviderResponse:
+                value:
+                  payment_token: tok_timeout
+                summary: Simulate a lost provider response
       responses:
         '201':
           content:
@@ -216,6 +242,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/OrderOut'
           description: Order placed.
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderOut'
+          description: Payment outcome unknown; order is `pending_payment`.
         '200':
           content:
             application/json:
@@ -341,6 +373,20 @@ paths:
                           - A valid integer is required.
                   summary: VALIDATION_ERROR
           description: VALIDATION_ERROR
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorOut'
+              examples:
+                RATELIMITED:
+                  value:
+                    error:
+                      code: RATE_LIMITED
+                      message: Request was throttled.
+                      details: {}
+                  summary: RATE_LIMITED
+          description: RATE_LIMITED
   /api/carts/{cart_id}/items/{product_id}:
     put:
       operationId: carts_items_update
@@ -521,6 +567,27 @@ paths:
                         order_id: …
                   summary: CART_NOT_OPEN
           description: CART_NOT_OPEN
+  /api/health:
+    get:
+      operationId: health_retrieve
+      description: 200 when this instance can reach Postgres and the cache (Redis
+        in Docker); 503 otherwise.
+      summary: Liveness/readiness for load balancers
+      tags:
+      - Ops
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthOut'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthOut'
+          description: ''
   /api/orders/{order_id}:
     get:
       operationId: orders_retrieve
@@ -702,6 +769,17 @@ components:
             (from GET /carts/{id}). If current prices produce a different subtotal,
             checkout fails with PRICE_CHANGED instead of charging an amount the customer
             did not see.'
+        payment_token:
+          allOf:
+          - $ref: '#/components/schemas/PaymentTokenEnum'
+          default: tok_ok
+          description: |-
+            Fake provider test token (like a test card): tok_ok approves, tok_decline declines, tok_timeout never reaches the provider, tok_timeout_after_charge charges but loses the response. The last two return 202 and are resolved by the background reconciler.
+
+            * `tok_ok` - tok_ok
+            * `tok_decline` - tok_decline
+            * `tok_timeout` - tok_timeout
+            * `tok_timeout_after_charge` - tok_timeout_after_charge
     CouponCountsOut:
       type: object
       properties:
@@ -709,12 +787,16 @@ components:
           type: integer
         available:
           type: integer
+        reserved:
+          type: integer
+          description: Held by an order awaiting payment confirmation.
         redeemed:
           type: integer
       required:
       - available
       - generated
       - redeemed
+      - reserved
     CouponOut:
       type: object
       properties:
@@ -739,23 +821,27 @@ components:
           type: string
           format: date-time
           nullable: true
-        redeemed_by_order_id:
+        order_id:
           type: string
-          nullable: true
+          format: uuid
           readOnly: true
+          nullable: true
+          description: The order holding (reserved) or that redeemed this coupon.
       required:
       - code
       - created_at
       - milestone
+      - order_id
       - percent_off
-      - redeemed_by_order_id
     CouponOutStatusEnum:
       enum:
       - available
+      - reserved
       - redeemed
       type: string
       description: |-
         * `available` - Available
+        * `reserved` - Reserved
         * `redeemed` - Redeemed
     ErrorBody:
       type: object
@@ -782,6 +868,29 @@ components:
           $ref: '#/components/schemas/ErrorBody'
       required:
       - error
+    EventsStatusOut:
+      type: object
+      properties:
+        outbox:
+          $ref: '#/components/schemas/OutboxStatusOut'
+        processed:
+          type: object
+          additionalProperties:
+            type: integer
+          description: Events applied per consumer (inbox rows).
+      required:
+      - outbox
+      - processed
+    HealthOut:
+      type: object
+      properties:
+        database:
+          type: string
+        cache:
+          type: string
+      required:
+      - cache
+      - database
     IssueEnum:
       enum:
       - INSUFFICIENT_STOCK
@@ -851,6 +960,11 @@ components:
           type: string
           format: uuid
           readOnly: true
+        status:
+          $ref: '#/components/schemas/OrderOutStatusEnum'
+        failure_reason:
+          type: string
+          maxLength: 64
         cart_id:
           type: string
           format: uuid
@@ -883,19 +997,47 @@ components:
         payment_reference:
           type: string
           maxLength: 64
+        created_at:
+          type: string
+          format: date-time
         placed_at:
           type: string
           format: date-time
-          readOnly: true
+          nullable: true
       required:
       - cart_id
       - coupon_code
+      - created_at
       - discount_cents
       - id
       - lines
-      - placed_at
       - subtotal_cents
       - total_cents
+    OrderOutStatusEnum:
+      enum:
+      - pending_payment
+      - placed
+      - failed
+      type: string
+      description: |-
+        * `pending_payment` - Pending Payment
+        * `placed` - Placed
+        * `failed` - Failed
+    OutboxStatusOut:
+      type: object
+      properties:
+        unpublished:
+          type: integer
+          description: Committed events not yet confirmed by RabbitMQ.
+        published:
+          type: integer
+        failing:
+          type: integer
+          description: Unpublished events with at least one failed publish attempt.
+      required:
+      - failing
+      - published
+      - unpublished
     PatchedProductUpdateInRequest:
       type: object
       properties:
@@ -911,6 +1053,18 @@ components:
           minimum: 0
         is_active:
           type: boolean
+    PaymentTokenEnum:
+      enum:
+      - tok_ok
+      - tok_decline
+      - tok_timeout
+      - tok_timeout_after_charge
+      type: string
+      description: |-
+        * `tok_ok` - tok_ok
+        * `tok_decline` - tok_decline
+        * `tok_timeout` - tok_timeout
+        * `tok_timeout_after_charge` - tok_timeout_after_charge
     ProductOut:
       type: object
       properties:
@@ -957,6 +1111,9 @@ components:
       properties:
         orders_placed:
           type: integer
+        orders_pending_payment:
+          type: integer
+          description: Stock and coupons held, payment unconfirmed.
         gross_revenue_cents:
           type: integer
           description: Sum of order subtotals, before discounts.
@@ -979,6 +1136,7 @@ components:
       - gross_revenue_cents
       - milestones
       - net_revenue_cents
+      - orders_pending_payment
       - orders_placed
       - products
     SetQuantityInRequest:
@@ -1001,3 +1159,5 @@ tags:
   description: Placed orders with price snapshots.
 - name: Admin
   description: Administrative operations (would require staff auth).
+- name: Ops
+  description: Health checks for load balancers and orchestrators.

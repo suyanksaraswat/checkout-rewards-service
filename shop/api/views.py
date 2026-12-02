@@ -1,3 +1,6 @@
+from django.core.cache import cache
+from django.db import connection
+from django.db.models import Count
 from drf_spectacular.utils import OpenApiExample, OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.response import Response
@@ -6,7 +9,9 @@ from rest_framework.views import APIView
 from shop import errors
 from shop.api import serializers as s
 from shop.api.docs import error_responses
-from shop.services import carts, catalog, checkout, coupons, reporting
+from shop.api.throttling import CheckoutThrottle
+from shop.models import Order, ProcessedEvent
+from shop.services import carts, catalog, checkout, coupons, events, outbox, reporting
 
 # ---------- products ----------
 
@@ -94,20 +99,29 @@ class CartItem(APIView):
 
 
 class Checkout(APIView):
+    throttle_classes = [CheckoutThrottle]
+
     @extend_schema(
         tags=["Checkout"],
         summary="Check out a cart (idempotent, retry-safe)",
         description=(
-            "Validates the cart, reserves stock, applies an optional coupon, takes (fake) payment and places "
-            "the order in a single transaction. Any failure leaves stock, coupon and cart untouched.\n\n"
-            "**Retries:** the cart is the idempotency key. Repeating the request for a cart that is already "
-            "checked out with the same `coupon_code` returns the original order with **200** and header "
-            "`Idempotent-Replay: true`. Any other request against a checked-out cart is "
-            "`409 CART_ALREADY_CHECKED_OUT` and includes the existing `order_id`."
+            "1. **Reserve** (one transaction): validate the cart, take stock, hold the coupon, create the order as "
+            "`pending_payment`.\n"
+            "2. **Charge** the payment provider with no database locks held.\n"
+            "3. **Finalize**: `placed` (coupon redeemed), or `failed` (stock and coupon released, cart reopened).\n\n"
+            "If the provider's answer is lost (`tok_timeout*`), the order stays `pending_payment` and this returns "
+            "**202**; a background reconciler (Celery beat) asks the provider and finalizes it. Poll "
+            "`GET /orders/{id}`.\n\n"
+            "**Retries:** the cart is the idempotency key. Repeating the request for a cart whose order is pending "
+            "or placed, with the same `coupon_code`, returns that order (**202** pending / **200** placed) with "
+            "header `Idempotent-Replay: true`. A different request is `409 CART_ALREADY_CHECKED_OUT`. After a "
+            "declined payment (**402**) the cart is open again and a new attempt is allowed.\n\n"
+            "Rate-limited per client (`429 RATE_LIMITED`, `Retry-After`)."
         ),
         request=s.CheckoutIn,
         responses={
             201: OpenApiResponse(s.OrderOut, description="Order placed."),
+            202: OpenApiResponse(s.OrderOut, description="Payment outcome unknown; order is `pending_payment`."),
             200: OpenApiResponse(s.OrderOut, description="Retry of a checkout that already succeeded."),
             **error_responses(
                 errors.CartNotFound,
@@ -120,6 +134,7 @@ class Checkout(APIView):
                 errors.CouponInvalid,
                 errors.PaymentDeclined,
                 validation=True,
+                rate_limited=True,
             ),
         },
         examples=[
@@ -128,6 +143,9 @@ class Checkout(APIView):
                 "With coupon and price guard",
                 value={"coupon_code": "SAVE10-ABCD2345", "expected_subtotal_cents": 4997},
                 request_only=True,
+            ),
+            OpenApiExample(
+                "Simulate a lost provider response", value={"payment_token": "tok_timeout"}, request_only=True
             ),
         ],
     )
@@ -138,11 +156,15 @@ class Checkout(APIView):
             cart_id,
             coupon_code=body.validated_data.get("coupon_code"),
             expected_subtotal_cents=body.validated_data.get("expected_subtotal_cents"),
+            payment_token=body.validated_data["payment_token"],
         )
         order = checkout.get_order(result.order.id)
-        if result.replayed:
-            return Response(s.OrderOut(order).data, status=status.HTTP_200_OK, headers={"Idempotent-Replay": "true"})
-        return Response(s.OrderOut(order).data, status=status.HTTP_201_CREATED)
+        headers = {"Idempotent-Replay": "true"} if result.replayed else {}
+        if order.status == Order.Status.PENDING_PAYMENT:
+            code = status.HTTP_202_ACCEPTED
+        else:
+            code = status.HTTP_200_OK if result.replayed else status.HTTP_201_CREATED
+        return Response(s.OrderOut(order).data, status=code, headers=headers)
 
 
 class OrderDetail(APIView):
@@ -204,3 +226,49 @@ class AdminReport(APIView):
     )
     def get(self, request):
         return Response(s.ReportOut(reporting.summary()).data)
+
+
+class AdminEvents(APIView):
+    @extend_schema(
+        tags=["Admin"],
+        summary="Event pipeline status (outbox -> RabbitMQ -> consumers)",
+        description=(
+            "How many committed events are still waiting to be published, and how many each consumer has "
+            "applied. Every placed order produces one `order.placed` event that each consumer applies once."
+        ),
+        responses=s.EventsStatusOut,
+    )
+    def get(self, request):
+        processed = dict(ProcessedEvent.objects.values("consumer").annotate(n=Count("id")).values_list("consumer", "n"))
+        return Response(
+            s.EventsStatusOut(
+                {"outbox": outbox.status(), "processed": {name: processed.get(name, 0) for name in events.CONSUMERS()}}
+            ).data
+        )
+
+
+# ---------- ops ----------
+
+
+class Health(APIView):
+    @extend_schema(
+        tags=["Ops"],
+        summary="Liveness/readiness for load balancers",
+        description="200 when this instance can reach Postgres and the cache (Redis in Docker); 503 otherwise.",
+        responses={200: s.HealthOut, 503: s.HealthOut},
+    )
+    def get(self, request):
+        result = {"database": "ok", "cache": "ok"}
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+        except Exception as exc:  # noqa: BLE001
+            result["database"] = f"error: {exc.__class__.__name__}"
+        try:
+            cache.set("health:ping", "1", timeout=5)
+            if cache.get("health:ping") != "1":
+                result["cache"] = "error: read mismatch"
+        except Exception as exc:  # noqa: BLE001
+            result["cache"] = f"error: {exc.__class__.__name__}"
+        healthy = all(v == "ok" for v in result.values())
+        return Response(result, status=status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE)

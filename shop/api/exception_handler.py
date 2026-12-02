@@ -14,6 +14,7 @@ DRF_CODES = {
     exceptions.MethodNotAllowed: "METHOD_NOT_ALLOWED",
     exceptions.NotFound: "NOT_FOUND",
     exceptions.NotAcceptable: "NOT_ACCEPTABLE",
+    exceptions.Throttled: "RATE_LIMITED",
 }
 
 
@@ -34,7 +35,10 @@ def handle(exc, context):
     if response is not None:
         code = next((c for cls, c in DRF_CODES.items() if isinstance(exc, cls)), "REQUEST_ERROR")
         message = exc.detail if isinstance(getattr(exc, "detail", None), str) else str(exc)
-        return error_response(response.status_code, code, str(message))
+        wrapped = error_response(response.status_code, code, str(message))
+        if "Retry-After" in response:
+            wrapped["Retry-After"] = response["Retry-After"]
+        return wrapped
 
     logger.exception("Unhandled error", exc_info=exc)
     return error_response(status.HTTP_500_INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unexpected server error.")

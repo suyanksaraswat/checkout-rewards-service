@@ -13,4 +13,6 @@ urlpatterns = [
     path("admin/products/<str:product_id>", views.AdminProduct.as_view()),
     path("admin/coupons", views.AdminCoupons.as_view()),
     path("admin/report", views.AdminReport.as_view()),
+    path("admin/events", views.AdminEvents.as_view()),
+    path("health", views.Health.as_view()),
 ]

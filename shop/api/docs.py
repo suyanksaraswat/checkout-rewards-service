@@ -25,7 +25,7 @@ EXAMPLE_DETAILS = {
 }
 
 
-def error_responses(*error_types, validation: bool = False) -> dict:
+def error_responses(*error_types, validation: bool = False, rate_limited: bool = False) -> dict:
     by_status = defaultdict(list)
     for err in error_types:
         by_status[err.status].append(
@@ -37,6 +37,13 @@ def error_responses(*error_types, validation: bool = False) -> dict:
         code, status, message, details = VALIDATION
         by_status[status].append(
             OpenApiExample(code, value={"error": {"code": code, "message": message, "details": details}})
+        )
+    if rate_limited:
+        by_status[429].append(
+            OpenApiExample(
+                "RATE_LIMITED",
+                value={"error": {"code": "RATE_LIMITED", "message": "Request was throttled.", "details": {}}},
+            )
         )
     return {
         status: OpenApiResponse(ErrorOut, description=", ".join(e.name for e in examples), examples=examples)

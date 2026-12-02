@@ -2,6 +2,7 @@ from django.conf import settings
 from rest_framework import serializers
 
 from shop.models import Coupon, Order, OrderLine, Product
+from shop.services import payments
 
 
 class StrictIntegerField(serializers.IntegerField):
@@ -36,6 +37,15 @@ class CheckoutIn(serializers.Serializer):
             "Optional guard: the subtotal the client showed the customer (from GET /carts/{id}). "
             "If current prices produce a different subtotal, checkout fails with PRICE_CHANGED instead "
             "of charging an amount the customer did not see."
+        ),
+    )
+    payment_token = serializers.ChoiceField(
+        choices=payments.TEST_TOKENS,
+        default=payments.TOKEN_OK,
+        help_text=(
+            "Fake provider test token (like a test card): tok_ok approves, tok_decline declines, tok_timeout "
+            "never reaches the provider, tok_timeout_after_charge charges but loses the response. The last two "
+            "return 202 and are resolved by the background reconciler."
         ),
     )
 
@@ -97,6 +107,8 @@ class OrderOut(serializers.ModelSerializer):
         model = Order
         fields = [
             "id",
+            "status",
+            "failure_reason",
             "cart_id",
             "lines",
             "subtotal_cents",
@@ -105,20 +117,19 @@ class OrderOut(serializers.ModelSerializer):
             "discount_cents",
             "total_cents",
             "payment_reference",
+            "created_at",
             "placed_at",
         ]
 
 
 class CouponOut(serializers.ModelSerializer):
-    redeemed_by_order_id = serializers.SerializerMethodField()
+    order_id = serializers.UUIDField(
+        allow_null=True, read_only=True, help_text="The order holding (reserved) or that redeemed this coupon."
+    )
 
     class Meta:
         model = Coupon
-        fields = ["code", "percent_off", "milestone", "status", "created_at", "redeemed_at", "redeemed_by_order_id"]
-
-    def get_redeemed_by_order_id(self, coupon) -> str | None:
-        order = getattr(coupon, "redeemed_by", None)
-        return str(order.id) if order else None
+        fields = ["code", "percent_off", "milestone", "status", "created_at", "redeemed_at", "order_id"]
 
 
 class MilestoneOut(serializers.Serializer):
@@ -140,17 +151,37 @@ class ProductSalesOut(serializers.Serializer):
 class CouponCountsOut(serializers.Serializer):
     generated = serializers.IntegerField()
     available = serializers.IntegerField()
+    reserved = serializers.IntegerField(help_text="Held by an order awaiting payment confirmation.")
     redeemed = serializers.IntegerField()
 
 
 class ReportOut(serializers.Serializer):
     orders_placed = serializers.IntegerField()
+    orders_pending_payment = serializers.IntegerField(help_text="Stock and coupons held, payment unconfirmed.")
     gross_revenue_cents = serializers.IntegerField(help_text="Sum of order subtotals, before discounts.")
     discounts_cents = serializers.IntegerField()
     net_revenue_cents = serializers.IntegerField(help_text="gross_revenue_cents - discounts_cents.")
     products = ProductSalesOut(many=True)
     coupons = CouponCountsOut()
     milestones = MilestoneOut()
+
+
+class OutboxStatusOut(serializers.Serializer):
+    unpublished = serializers.IntegerField(help_text="Committed events not yet confirmed by RabbitMQ.")
+    published = serializers.IntegerField()
+    failing = serializers.IntegerField(help_text="Unpublished events with at least one failed publish attempt.")
+
+
+class EventsStatusOut(serializers.Serializer):
+    outbox = OutboxStatusOut()
+    processed = serializers.DictField(
+        child=serializers.IntegerField(), help_text="Events applied per consumer (inbox rows)."
+    )
+
+
+class HealthOut(serializers.Serializer):
+    database = serializers.CharField()
+    cache = serializers.CharField()
 
 
 class ErrorBody(serializers.Serializer):
