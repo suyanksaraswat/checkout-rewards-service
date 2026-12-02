@@ -39,7 +39,10 @@ TEMPLATES = [
 DATABASES = {
     "default": dj_database_url.parse(
         os.environ.get("DATABASE_URL", "postgres://shop:shop@localhost:5433/shop"),
-        conn_max_age=0,
+        # Reuse connections: opening one per request forks a Postgres backend each time, which the load test
+        # showed dominating CPU once several api replicas share one database. Health checks drop dead ones.
+        conn_max_age=int(os.environ.get("DB_CONN_MAX_AGE", "60")),
+        conn_health_checks=True,
     )
 }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
